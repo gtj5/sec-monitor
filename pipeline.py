@@ -141,33 +141,48 @@ Respond with JSON only — no other text:
 {{"score": <integer 1-5>, "reason": "<one sentence>"}}"""
 
 
+_client = None
+
+
+def _get_client():
+    """Return a cached Anthropic client, or None if no API key is configured."""
+    global _client
+    if _client is None:
+        api_key = os.getenv("ANTHROPIC_API_KEY")
+        if not api_key:
+            return None
+        _client = anthropic.Anthropic(api_key=api_key)
+    return _client
+
+
 def score_item(title, summary):
     """
     Ask Claude Haiku to rate an item's newsworthiness 1–5.
-    Returns (score: int, reason: str) or (None, "") if the API key is absent.
+    Returns (score: int, reason: str), or (None, "") if the API key is absent
+    or the call fails for any reason (never raises).
     """
-    api_key = os.getenv("ANTHROPIC_API_KEY")
-    if not api_key:
+    client = _get_client()
+    if client is None:
         return None, ""
 
-    client = anthropic.Anthropic(api_key=api_key)
-    msg    = client.messages.create(
-        model="claude-haiku-4-5-20251001",
-        max_tokens=100,
-        messages=[{"role": "user", "content": SCORE_PROMPT.format(
-            title=title, summary=summary or title
-        )}],
-    )
-    raw = msg.content[0].text.strip()
-
-    # Strip markdown fences if present
-    if raw.startswith("```"):
-        raw = raw.split("```")[1].lstrip("json").strip()
-
     try:
+        msg = client.messages.create(
+            model="claude-haiku-4-5-20251001",
+            max_tokens=100,
+            messages=[{"role": "user", "content": SCORE_PROMPT.format(
+                title=title, summary=summary or title
+            )}],
+        )
+        raw = msg.content[0].text.strip()
+
+        # Strip markdown fences if present
+        if raw.startswith("```"):
+            raw = raw.split("```")[1].lstrip("json").strip()
+
         result = json.loads(raw)
         return int(result.get("score", 0)), result.get("reason", "")
-    except (json.JSONDecodeError, ValueError):
+    except Exception as e:
+        print(f"    ! scoring failed: {e}")
         return None, ""
 
 
@@ -181,18 +196,24 @@ def run_pipeline():
     data          = load_data()
     existing_urls = {item["url"] for item in data["items"]}
 
+    # Fetch each source independently so one failing source doesn't abort the run.
     all_items = []
     for feed in RSS_FEEDS:
-        all_items.extend(fetch_rss_items(feed["url"], feed["source"]))
-    all_items.extend(fetch_meeting_items())
+        try:
+            all_items.extend(fetch_rss_items(feed["url"], feed["source"]))
+        except Exception as e:
+            print(f"    ! failed to fetch {feed['source']}: {e}")
+    try:
+        all_items.extend(fetch_meeting_items())
+    except Exception as e:
+        print(f"    ! failed to fetch meetings: {e}")
 
     print(f"\nTotal items fetched: {len(all_items)}")
 
-    new_count = 0
+    new_items = []
     for item in all_items:
         if item["url"] in existing_urls:
             continue
-        new_count += 1
 
         # Score the item before saving
         ai_score, ai_reason = score_item(item["title"], item.get("summary", ""))
@@ -203,11 +224,14 @@ def run_pipeline():
         else:
             print(f"    ✓ Saved [no score]: {item['title'][:60]}")
 
-        data["items"].insert(0, item)   # newest first
+        new_items.append(item)
         existing_urls.add(item["url"])
 
+    # Prepend as a batch so newest-fetched items stay on top (in fetch order).
+    data["items"] = new_items + data["items"]
+
     save_data(data)
-    print(f"\n=== Done: {new_count} new items saved ===\n")
+    print(f"\n=== Done: {len(new_items)} new items saved ===\n")
 
 
 def backfill_scores():

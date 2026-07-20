@@ -8,13 +8,11 @@ To run:   python app.py
 Then open: http://localhost:8080
 """
 
-import csv
-import io
 import json
 import os
 from datetime import datetime
 from pathlib import Path
-from flask import Flask, redirect, url_for, make_response
+from flask import Flask, redirect, url_for
 from flask import render_template_string
 from apscheduler.schedulers.background import BackgroundScheduler
 from dotenv import load_dotenv
@@ -378,27 +376,6 @@ def run_now():
     pipeline.run_pipeline()
     _record_run_time()
     return redirect(url_for("index"))
-
-
-@app.route("/export")
-def export_csv():
-    """Download all items as a CSV file."""
-    data  = load_items()
-    items = data.get("items", [])
-
-    output = io.StringIO()
-    writer = csv.writer(output)
-    writer.writerow(["Type", "Title", "URL", "Published", "Saved"])
-    for item in items:
-        writer.writerow([
-            item.get("source"), item.get("title"), item.get("url"),
-            item.get("published"), item.get("created_at", "")[:10],
-        ])
-
-    response = make_response(output.getvalue())
-    response.headers["Content-Type"] = "text/csv"
-    response.headers["Content-Disposition"] = "attachment; filename=sec_items.csv"
-    return response
 
 
 # -----------------------------------------------------------------
